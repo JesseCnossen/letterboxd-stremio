@@ -5,7 +5,7 @@ const cheerio = require('cheerio');
 
 const PORT = process.env.PORT || 7000;
 const MAX_PAGES = Number(process.env.MAX_PAGES || 15); // 28 films per page
-const CACHE_MS = 30 * 60 * 1000;
+const CACHE_MS = Number(process.env.CACHE_SECONDS || 10) * 1000; // watchlist: refetched on (almost) every open
 const CINEMETA = 'https://v3-cinemeta.strem.io';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -59,22 +59,46 @@ async function fetchText(url) {
   return r.text();
 }
 
+function lastPageNumber(html) {
+  const $ = cheerio.load(html);
+  let max = 1;
+  $('.paginate-pages a, .paginate-page a, .pagination a').each((_, el) => {
+    const n = parseInt($(el).text().trim(), 10);
+    if (n > max) max = n;
+  });
+  return max;
+}
+
 async function getWatchlist(user) {
   return cached('wl:' + user, CACHE_MS, async () => {
-    const all = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const url = `https://letterboxd.com/${user}/watchlist/${page > 1 ? `page/${page}/` : ''}`;
-      let html;
-      try {
-        html = await fetchText(url);
-      } catch (e) {
-        if (page === 1) throw e;
-        break;
+    const url = (page) => `https://letterboxd.com/${user}/watchlist/${page > 1 ? `page/${page}/` : ''}`;
+    const first = await fetchText(url(1));
+    const all = parseWatchlist(first);
+    const add = (films) => {
+      for (const f of films) if (!all.some((x) => x.slug === f.slug)) all.push(f);
+    };
+    const last = Math.min(lastPageNumber(first), MAX_PAGES);
+    if (last > 1) {
+      // Page count known: fetch the rest in parallel, keep the order.
+      const pages = await mapLimit(
+        Array.from({ length: last - 1 }, (_, i) => i + 2),
+        4,
+        (n) => fetchText(url(n)).then(parseWatchlist).catch(() => [])
+      );
+      pages.forEach(add);
+    } else if (all.length >= 20) {
+      // No pagination found but the page looks full: walk the pages one by one.
+      for (let page = 2; page <= MAX_PAGES; page++) {
+        let films;
+        try {
+          films = parseWatchlist(await fetchText(url(page)));
+        } catch {
+          break;
+        }
+        const before = all.length;
+        add(films);
+        if (all.length === before) break;
       }
-      const films = parseWatchlist(html);
-      const fresh = films.filter((f) => !all.some((x) => x.slug === f.slug));
-      if (!fresh.length) break;
-      all.push(...fresh);
     }
     return all;
   });
@@ -148,12 +172,12 @@ if(!/^[A-Za-z0-9_-]{1,40}$/.test(u))return;var h=location.host;
 var web=location.origin+'/'+u+'/manifest.json';
 document.getElementById('out').innerHTML='Paste this in Stremio &gt; Add-ons &gt; Install from URL:<br><code>'+web+'</code><br><br><a href="stremio://'+h+'/'+u+'/manifest.json">Open in Stremio</a>';}</script>`;
 
-function send(res, code, body, type = 'application/json') {
+function send(res, code, body, type = 'application/json', cc = 'max-age=300') {
   res.writeHead(code, {
     'Content-Type': type + '; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': '*',
-    'Cache-Control': 'max-age=300',
+    'Cache-Control': cc,
   });
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
@@ -168,10 +192,10 @@ const server = http.createServer(async (req, res) => {
     m = path.match(/^\/([A-Za-z0-9_-]{1,40})\/catalog\/movie\/letterboxd-watchlist(?:\/[^/]*)?\.json$/);
     if (m) {
       try {
-        return send(res, 200, { metas: await getCatalog(m[1]) });
+        return send(res, 200, { metas: await getCatalog(m[1]) }, 'application/json', 'no-cache');
       } catch (e) {
         console.error('catalog error:', e.message);
-        return send(res, 200, { metas: [] });
+        return send(res, 200, { metas: [] }, 'application/json', 'no-cache');
       }
     }
     send(res, 404, { error: 'not found' });
