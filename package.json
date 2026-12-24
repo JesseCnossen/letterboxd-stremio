@@ -1,0 +1,9 @@
+{
+  "name": "letterboxd-stremio-addon",
+  "version": "1.0.0",
+  "description": "Shows a public Letterboxd watchlist as a catalog row in Stremio",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node test.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "cheerio": "^1.0.0" }
+}
